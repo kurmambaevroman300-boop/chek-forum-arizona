@@ -1,0 +1,22 @@
+{
+  "enabled": true,
+  "sections": {
+    "1471": { "name": "Жалобы на админов", "on": true },
+    "1472": { "name": "Жалобы на гос.орг", "on": true },
+    "1473": { "name": "Жалобы на игроков", "on": true },
+    "1474": { "name": "Жалобы на бандитов", "on": false },
+    "1475": { "name": "Жалобы на мафию", "on": false },
+    "1476": { "name": "Жалобы на лидеров", "on": false },
+    "1477": { "name": "Нон-рп разводы", "on": false },
+    "1535": { "name": "Опры слётов", "on": false },
+    "1544": { "name": "Нарушение фам. варов", "on": false },
+    "1709": { "name": "Амнистии", "on": false },
+    "1976": { "name": "Опры Мираж", "on": false }
+  },
+  "nicks": [
+    { "nick": "Aria_Ackerman", "server": "Payson" }
+  ],
+  "watch_replies": true,
+  "send_avatars": true,
+  "max_new_threads": 25
+}
