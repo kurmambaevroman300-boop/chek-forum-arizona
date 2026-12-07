@@ -131,6 +131,159 @@ def tg_reply(chat_id, text, reply_markup=None):
 
     return tg_call("sendMessage", fields)
 
+def tg_main_menu(config):
+    paused = not config.get("enabled", True)
+
+    return {
+        "inline_keyboard": [
+            [
+                {
+                    "text": "👤 Ники",
+                    "callback_data": "menu:nicks",
+                },
+                {
+                    "text": "📂 Разделы",
+                    "callback_data": "menu:sections",
+                },
+            ],
+            [
+                {
+                    "text": "📊 Статус",
+                    "callback_data": "menu:status",
+                },
+                {
+                    "text": (
+                        "▶️ Продолжить"
+                        if paused
+                        else "⏸ Пауза"
+                    ),
+                    "callback_data": "menu:toggle",
+                },
+            ],
+            [
+                {
+                    "text": "ℹ️ Помощь",
+                    "callback_data": "menu:help",
+                },
+            ],
+        ]
+    }
+
+
+def tg_sections_menu(config):
+    rows = []
+
+    for section_id, data in config.get("sections", {}).items():
+        mark = "✅" if data.get("on") else "⬜"
+
+        rows.append([
+            {
+                "text": mark + " " + data.get("name", section_id),
+                "callback_data": "section:" + section_id,
+            }
+        ])
+
+    rows.append([
+        {
+            "text": "⬅️ Главное меню",
+            "callback_data": "menu:main",
+        }
+    ])
+
+    return {"inline_keyboard": rows}
+
+
+def tg_nicks_text(config):
+    nicks = config.get("nicks", [])
+
+    if not nicks:
+        return (
+            "<b>Ники под наблюдением</b>\n\n"
+            "Список пуст.\n\n"
+            "Добавить:\n"
+            "<code>/add Aria_Ackerman Payson</code>"
+        )
+
+    lines = []
+
+    for item in nicks:
+        nick = escape(item.get("nick", ""))
+        server = escape(item.get("server") or "любой сервер")
+        lines.append("• <b>" + nick + "</b> — " + server)
+
+    return (
+        "<b>Ники под наблюдением</b>\n\n"
+        + "\n".join(lines)
+        + "\n\nДобавить:\n"
+        + "<code>/add Ник Сервер</code>\n\n"
+        + "Удалить:\n"
+        + "<code>/del Ник</code>"
+    )
+
+
+def tg_status_text(config, state):
+    enabled_sections = sum(
+        1
+        for section in config.get("sections", {}).values()
+        if section.get("on")
+    )
+
+    return (
+        "<b>Статус монитора</b>\n\n"
+        + "Проверки: "
+        + ("✅ включены" if config.get("enabled", True) else "⏸ остановлены")
+        + "\nНиков: "
+        + str(len(config.get("nicks", [])))
+        + "\nРазделов включено: "
+        + str(enabled_sections)
+        + "\nТем в памяти: "
+        + str(len(state.get("seen_threads", {})))
+        + "\nТем с отслеживанием ответов: "
+        + str(len(state.get("watched", {})))
+    )
+
+
+def tg_setup_commands():
+    commands = [
+        {"command": "menu", "description": "Открыть меню"},
+        {"command": "status", "description": "Статус монитора"},
+        {"command": "sections", "description": "Выбрать разделы"},
+        {"command": "list", "description": "Список ников"},
+        {"command": "add", "description": "Добавить ник"},
+        {"command": "del", "description": "Удалить ник"},
+        {"command": "pause", "description": "Поставить на паузу"},
+        {"command": "resume", "description": "Продолжить работу"},
+        {"command": "help", "description": "Помощь"},
+    ]
+
+    tg_call(
+        "setMyCommands",
+        {
+            "commands": json.dumps(
+                commands,
+                ensure_ascii=False,
+            )
+        },
+    )
+
+
+def tg_edit_message(chat_id, message_id, text, reply_markup=None):
+    fields = {
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "text": text[:4000],
+        "parse_mode": "HTML",
+        "disable_web_page_preview": "true",
+    }
+
+    if reply_markup:
+        fields["reply_markup"] = json.dumps(
+            reply_markup,
+            ensure_ascii=False,
+        )
+
+    return tg_call("editMessageText", fields)
+
 
 # ============================================================
 # DISCORD
