@@ -304,7 +304,22 @@ def ds_send(title, text, url, avatar_url=None, color=0xE74C3C):
     if avatar_url:
         embed["thumbnail"] = {"url": avatar_url}
 
-    payload = json.dumps({"embeds": [embed]}).encode("utf-8")
+    payload = json.dumps({
+        "embeds": [embed],
+        "components": [
+            {
+                "type": 1,
+                "components": [
+                    {
+                        "type": 2,
+                        "style": 5,
+                        "label": "Открыть на форуме",
+                        "url": url,
+                    }
+                ],
+            }
+        ],
+    }).encode("utf-8")
 
     request = urllib.request.Request(
         DS_HOOK,
@@ -590,11 +605,18 @@ def handle_commands(config, state):
     if not TG_TOKEN:
         return config, state
 
-    result = tg_call("getUpdates", {
-        "offset": int(state.get("tg_offset", 0)),
-        "timeout": 0,
-        "allowed_updates": '["message"]',
-    })
+    tg_setup_commands()
+
+    result = tg_call(
+        "getUpdates",
+        {
+            "offset": int(state.get("tg_offset", 0)),
+            "timeout": 0,
+            "allowed_updates": json.dumps(
+                ["message", "callback_query"]
+            ),
+        },
+    )
 
     if not result or not result.get("ok"):
         return config, state
@@ -604,8 +626,144 @@ def handle_commands(config, state):
     for update in result.get("result", []):
         state["tg_offset"] = update["update_id"] + 1
 
+        callback = update.get("callback_query")
+
+        if callback:
+            callback_id = callback.get("id", "")
+            callback_data = callback.get("data", "")
+            message = callback.get("message") or {}
+            chat_id = str(
+                (message.get("chat") or {}).get("id", "")
+            )
+            message_id = message.get("message_id")
+
+            tg_call(
+                "answerCallbackQuery",
+                {"callback_query_id": callback_id},
+            )
+
+            if TG_CHAT and chat_id != str(TG_CHAT):
+                continue
+
+            if callback_data == "menu:main":
+                tg_edit_message(
+                    chat_id,
+                    message_id,
+                    "<b>Монитор жалоб Arizona RP</b>\n\n"
+                    "Выбери действие:",
+                    tg_main_menu(config),
+                )
+
+            elif callback_data == "menu:nicks":
+                tg_edit_message(
+                    chat_id,
+                    message_id,
+                    tg_nicks_text(config),
+                    {
+                        "inline_keyboard": [[
+                            {
+                                "text": "⬅️ Главное меню",
+                                "callback_data": "menu:main",
+                            }
+                        ]]
+                    },
+                )
+
+            elif callback_data == "menu:sections":
+                tg_edit_message(
+                    chat_id,
+                    message_id,
+                    "<b>Выбери разделы</b>\n\n"
+                    "Нажми на раздел, чтобы включить или выключить его.",
+                    tg_sections_menu(config),
+                )
+
+            elif callback_data == "menu:status":
+                tg_edit_message(
+                    chat_id,
+                    message_id,
+                    tg_status_text(config, state),
+                    {
+                        "inline_keyboard": [[
+                            {
+                                "text": "🔄 Обновить",
+                                "callback_data": "menu:status",
+                            },
+                            {
+                                "text": "⬅️ Назад",
+                                "callback_data": "menu:main",
+                            },
+                        ]]
+                    },
+                )
+
+            elif callback_data == "menu:toggle":
+                config["enabled"] = not config.get(
+                    "enabled",
+                    True,
+                )
+                changed = True
+
+                tg_edit_message(
+                    chat_id,
+                    message_id,
+                    (
+                        "✅ Проверки продолжены."
+                        if config["enabled"]
+                        else "⏸ Проверки поставлены на паузу."
+                    ),
+                    tg_main_menu(config),
+                )
+
+            elif callback_data == "menu:help":
+                tg_edit_message(
+                    chat_id,
+                    message_id,
+                    "<b>Команды</b>\n\n"
+                    "<code>/add Ник Сервер</code> — добавить ник\n"
+                    "<code>/del Ник</code> — удалить ник\n"
+                    "<code>/list</code> — показать ники\n"
+                    "<code>/sections</code> — выбрать разделы\n"
+                    "<code>/status</code> — состояние\n"
+                    "<code>/pause</code> — пауза\n"
+                    "<code>/resume</code> — продолжить\n\n"
+                    "Пример:\n"
+                    "<code>/add Aria_Ackerman Payson</code>",
+                    {
+                        "inline_keyboard": [[
+                            {
+                                "text": "⬅️ Главное меню",
+                                "callback_data": "menu:main",
+                            }
+                        ]]
+                    },
+                )
+
+            elif callback_data.startswith("section:"):
+                section_id = callback_data.split(":", 1)[1]
+
+                if section_id in config.get("sections", {}):
+                    current = config["sections"][section_id].get(
+                        "on",
+                        False,
+                    )
+                    config["sections"][section_id]["on"] = not current
+                    changed = True
+
+                tg_edit_message(
+                    chat_id,
+                    message_id,
+                    "<b>Выбери разделы</b>\n\n"
+                    "✅ раздел включён, ⬜ раздел выключен.",
+                    tg_sections_menu(config),
+                )
+
+            continue
+
         message = update.get("message") or {}
-        chat_id = str((message.get("chat") or {}).get("id", ""))
+        chat_id = str(
+            (message.get("chat") or {}).get("id", "")
+        )
         text = (message.get("text") or "").strip()
 
         if not text or not chat_id:
@@ -617,91 +775,139 @@ def handle_commands(config, state):
         parts = text.split()
         command = parts[0].lower().split("@")[0]
 
-        if command in ("/start", "/help"):
-            tg_reply(chat_id,
-                "<b>Монитор жалоб Arizona</b>\n\n"
-                "/add Ник Сервер — следить за ником\n"
-                "/del Ник — убрать ник\n"
-                "/list — список ников\n"
-                "/sections — разделы форума\n"
-                "/on 1473 — включить раздел\n"
-                "/off 1473 — выключить раздел\n"
-                "/pause — остановить проверки\n"
-                "/resume — продолжить\n"
-                "/status — состояние"
+        if command in ("/start", "/menu"):
+            tg_reply(
+                chat_id,
+                "<b>Монитор жалоб Arizona RP</b>\n\n"
+                "Я отслеживаю новые жалобы и ответы "
+                "по указанным никам.\n\n"
+                "Выбери действие:",
+                tg_main_menu(config),
+            )
+
+        elif command == "/help":
+            tg_reply(
+                chat_id,
+                "<b>Команды</b>\n\n"
+                "<code>/add Ник Сервер</code> — добавить ник\n"
+                "<code>/del Ник</code> — удалить ник\n"
+                "<code>/list</code> — показать ники\n"
+                "<code>/sections</code> — разделы\n"
+                "<code>/status</code> — статус\n"
+                "<code>/pause</code> — пауза\n"
+                "<code>/resume</code> — продолжить",
+                tg_main_menu(config),
             )
 
         elif command == "/add" and len(parts) >= 2:
             nick = parts[1]
-            server = parts[2] if len(parts) > 2 else ""
+            server = " ".join(parts[2:]) if len(parts) > 2 else ""
 
-            if any(n["nick"].lower() == nick.lower() for n in config["nicks"]):
-                tg_reply(chat_id, "Ник уже в списке: " + nick)
+            exists = any(
+                item.get("nick", "").lower() == nick.lower()
+                for item in config.get("nicks", [])
+            )
+
+            if exists:
+                tg_reply(
+                    chat_id,
+                    "Этот ник уже есть: <b>"
+                    + escape(nick)
+                    + "</b>",
+                    tg_main_menu(config),
+                )
             else:
-                config["nicks"].append({"nick": nick, "server": server})
+                config.setdefault("nicks", []).append(
+                    {
+                        "nick": nick,
+                        "server": server,
+                    }
+                )
                 changed = True
-                tg_reply(chat_id, "Добавлен: <b>" + escape(nick) + "</b> " + escape(server))
+
+                tg_reply(
+                    chat_id,
+                    "✅ Добавлен: <b>"
+                    + escape(nick)
+                    + "</b>"
+                    + (
+                        " — " + escape(server)
+                        if server
+                        else ""
+                    ),
+                    tg_main_menu(config),
+                )
 
         elif command == "/del" and len(parts) >= 2:
-            before = len(config["nicks"])
-            config["nicks"] = [n for n in config["nicks"] if n["nick"].lower() != parts[1].lower()]
+            nick = parts[1]
+            before = len(config.get("nicks", []))
+
+            config["nicks"] = [
+                item
+                for item in config.get("nicks", [])
+                if item.get("nick", "").lower()
+                != nick.lower()
+            ]
 
             if len(config["nicks"]) < before:
                 changed = True
-                tg_reply(chat_id, "Удалён: " + escape(parts[1]))
+                result_text = "✅ Удалён: " + escape(nick)
             else:
-                tg_reply(chat_id, "Такого ника нет.")
+                result_text = "Такого ника нет."
+
+            tg_reply(
+                chat_id,
+                result_text,
+                tg_main_menu(config),
+            )
 
         elif command == "/list":
-            if not config["nicks"]:
-                tg_reply(chat_id, "Список пуст. Добавь: /add Aria_Ackerman Payson")
-            else:
-                lines = [
-                    "• <b>" + escape(n["nick"]) + "</b> — " + escape(n.get("server") or "любой сервер")
-                    for n in config["nicks"]
-                ]
-                tg_reply(chat_id, "<b>Ники под слежкой:</b>\n" + "\n".join(lines))
+            tg_reply(
+                chat_id,
+                tg_nicks_text(config),
+                tg_main_menu(config),
+            )
 
         elif command == "/sections":
-            lines = []
+            tg_reply(
+                chat_id,
+                "<b>Выбери разделы</b>\n\n"
+                "Нажми на раздел, чтобы изменить его состояние.",
+                tg_sections_menu(config),
+            )
 
-            for sid, data in config["sections"].items():
-                mark = "✅" if data.get("on") else "⬜"
-                lines.append(mark + " <code>" + sid + "</code> " + escape(data["name"]))
-
-            tg_reply(chat_id, "<b>Разделы:</b>\n" + "\n".join(lines) + "\n\nВключить: /on 1473")
-
-        elif command in ("/on", "/off") and len(parts) >= 2:
-            sid = parts[1]
-
-            if sid in config["sections"]:
-                config["sections"][sid]["on"] = command == "/on"
-                changed = True
-                tg_reply(chat_id,
-                    ("Включён: " if command == "/on" else "Выключен: ")
-                    + escape(config["sections"][sid]["name"])
-                )
-            else:
-                tg_reply(chat_id, "Нет такого раздела.")
+        elif command == "/status":
+            tg_reply(
+                chat_id,
+                tg_status_text(config, state),
+                tg_main_menu(config),
+            )
 
         elif command == "/pause":
             config["enabled"] = False
             changed = True
-            tg_reply(chat_id, "Проверки остановлены.")
+
+            tg_reply(
+                chat_id,
+                "⏸ Проверки остановлены.",
+                tg_main_menu(config),
+            )
 
         elif command == "/resume":
             config["enabled"] = True
             changed = True
-            tg_reply(chat_id, "Проверки включены.")
 
-        elif command == "/status":
-            on_sections = sum(1 for s in config["sections"].values() if s.get("on"))
-            tg_reply(chat_id,
-                "Работает: " + ("да" if config.get("enabled") else "нет")
-                + "\nНиков: " + str(len(config["nicks"]))
-                + "\nРазделов включено: " + str(on_sections)
-                + "\nТем в памяти: " + str(len(state.get("seen_threads", {})))
-                + "\nСлежу за ответами в темах: " + str(len(state.get("watched", {})))
+            tg_reply(
+                chat_id,
+                "▶️ Проверки продолжены.",
+                tg_main_menu(config),
+            )
+
+        else:
+            tg_reply(
+                chat_id,
+                "Команда не распознана. Открой меню:",
+                tg_main_menu(config),
             )
 
     if changed:
@@ -772,7 +978,21 @@ def main():
             print(sid, data["name"], "всего:", len(threads), "новых:", fresh)
 
         if first_run:
-            print("Первый проход: запомнил", len(seen), "тем, уведомления не слал.")
+            print(
+                "Первый проход: запомнил",
+                len(seen),
+                "тем, уведомления не слал.",
+            )
+
+            tg_send(
+                "✅ <b>Монитор жалоб настроен</b>\n\n"
+                "Существующие темы запомнены: "
+                + str(len(seen))
+                + "\n\nСтарые жалобы отправлены не будут. "
+                "При появлении новой подходящей жалобы "
+                "я пришлю уведомление.\n\n"
+                "Открыть управление: /menu"
+            )
 
         limit = int(config.get("max_new_threads", 25))
 
