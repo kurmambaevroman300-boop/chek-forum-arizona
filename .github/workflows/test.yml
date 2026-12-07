@@ -1,0 +1,27 @@
+name: forum-test
+
+on: workflow_dispatch
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+
+      - name: Test forum
+        run: xvfb-run -a python test_forum.py
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: forum-screenshot
+          path: forum.png
