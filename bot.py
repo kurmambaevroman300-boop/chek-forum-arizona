@@ -115,8 +115,21 @@ def tg_send(text, avatar=None):
     })
 
 
-def tg_reply(chat_id, text):
-    tg_call("sendMessage", {"chat_id": chat_id, "text": text[:4000], "parse_mode": "HTML"})
+def tg_reply(chat_id, text, reply_markup=None):
+    fields = {
+        "chat_id": chat_id,
+        "text": text[:4000],
+        "parse_mode": "HTML",
+        "disable_web_page_preview": "true",
+    }
+
+    if reply_markup:
+        fields["reply_markup"] = json.dumps(
+            reply_markup,
+            ensure_ascii=False,
+        )
+
+    return tg_call("sendMessage", fields)
 
 
 # ============================================================
