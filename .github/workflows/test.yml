@@ -18,10 +18,12 @@ jobs:
           python -m playwright install --with-deps chromium
 
       - name: Test forum
+        env:
+          FORUM_COOKIE: ${{ secrets.FORUM_COOKIE }}
         run: xvfb-run -a python test_forum.py
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: forum-screenshot
-          path: forum.png
+          name: screenshots
+          path: fail_*.png
