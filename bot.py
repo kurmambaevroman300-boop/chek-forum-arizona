@@ -15,6 +15,8 @@ COOKIE = os.environ.get("FORUM_COOKIE", "").strip()
 TG_TOKEN = os.environ.get("TG_TOKEN", "").strip()
 TG_CHAT = os.environ.get("TG_CHAT", "").strip()
 DS_HOOK = os.environ.get("DS_HOOK", "").strip()
+WORKER_CONFIG_URL = os.environ.get("WORKER_CONFIG_URL", "").strip()
+WORKER_CONFIG_KEY = os.environ.get("WORKER_CONFIG_KEY", "").strip()
 
 MARKS = ["решите короткую задачу", "automated protection", "проверяем ваш браузер"]
 
@@ -42,6 +44,39 @@ def load_json(path, default):
 def save_json(path, data):
     with open(path, "w", encoding="utf-8") as file:
         json.dump(data, file, ensure_ascii=False, indent=2)
+def load_remote_config():
+    if not WORKER_CONFIG_URL or not WORKER_CONFIG_KEY:
+        print("Worker config не настроен, использую config.json.")
+        return None
+
+    try:
+        separator = "&" if "?" in WORKER_CONFIG_URL else "?"
+
+        url = (
+            WORKER_CONFIG_URL
+            + separator
+            + "key="
+            + urllib.parse.quote(WORKER_CONFIG_KEY)
+        )
+
+        request = urllib.request.Request(
+            url,
+            headers={"User-Agent": "ArizonaForumWatch/1.0"},
+        )
+
+        with urllib.request.urlopen(request, timeout=30) as response:
+            data = json.loads(response.read().decode("utf-8"))
+
+        print(
+            "Конфиг загружен из Worker: ников",
+            len(data.get("nicks", [])),
+        )
+
+        return data
+
+    except Exception as error:
+        print("Не удалось загрузить конфиг из Worker:", error)
+        return None
 
 
 # ============================================================
@@ -922,10 +957,16 @@ def handle_commands(config, state):
 # ============================================================
 
 def main():
-    config = load_json("config.json", {})
-    state = load_json("state.json", {"seen_threads": {}, "watched": {}, "tg_offset": 0})
+    config = load_remote_config() or load_json("config.json", {})
 
-    config, state = handle_commands(config, state)
+    state = load_json(
+        "state.json",
+        {
+            "seen_threads": {},
+            "watched": {},
+            "tg_offset": 0,
+        },
+    )
 
     if not config.get("enabled", True):
         print("Проверки выключены командой /pause.")
