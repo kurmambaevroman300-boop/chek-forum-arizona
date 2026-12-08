@@ -46,30 +46,35 @@ def save_json(path, data):
         json.dump(data, file, ensure_ascii=False, indent=2)
 def load_remote_config():
     if not WORKER_CONFIG_URL or not WORKER_CONFIG_KEY:
-        print("Worker config не настроен, использую config.json.")
+        print("Worker config не настроен.")
         return None
 
     try:
-        separator = "&" if "?" in WORKER_CONFIG_URL else "?"
+        base_url = WORKER_CONFIG_URL.split("?", 1)[0].rstrip("/")
+
+        if base_url.endswith("/config"):
+            base_url = base_url[:-len("/config")]
 
         url = (
-            WORKER_CONFIG_URL
-            + separator
-            + "key="
+            base_url
+            + "/watch-config?key="
             + urllib.parse.quote(WORKER_CONFIG_KEY)
         )
 
         request = urllib.request.Request(
             url,
-            headers={"User-Agent": "ArizonaForumWatch/1.0"},
+            headers={"User-Agent": "ArizonaForumWatch/2.0"},
         )
 
         with urllib.request.urlopen(request, timeout=30) as response:
             data = json.loads(response.read().decode("utf-8"))
 
+        users = data.get("users", [])
+
         print(
-            "Конфиг загружен из Worker: ников",
-            len(data.get("nicks", [])),
+            "Конфиг загружен из Worker:",
+            "пользователей",
+            len(users),
         )
 
         return data
@@ -77,7 +82,6 @@ def load_remote_config():
     except Exception as error:
         print("Не удалось загрузить конфиг из Worker:", error)
         return None
-
 
 # ============================================================
 # TELEGRAM
@@ -124,14 +128,20 @@ def tg_call(method, fields=None, file_field=None, file_bytes=None, file_name=Non
         return None
 
 
-def tg_send(text, avatar=None):
-    if not TG_TOKEN or not TG_CHAT:
-        return
+def tg_send(chat_id, text, avatar=None):
+    chat_id = str(chat_id or "").strip()
+
+    if not TG_TOKEN or not chat_id:
+        return False
 
     if avatar:
         result = tg_call(
             "sendPhoto",
-            {"chat_id": TG_CHAT, "caption": text[:1000], "parse_mode": "HTML"},
+            {
+                "chat_id": chat_id,
+                "caption": text[:1000],
+                "parse_mode": "HTML",
+            },
             "photo",
             avatar,
             "avatar.jpg",
@@ -139,15 +149,29 @@ def tg_send(text, avatar=None):
 
         if result and result.get("ok"):
             if len(text) > 1000:
-                tg_call("sendMessage", {"chat_id": TG_CHAT, "text": text[1000:4000], "parse_mode": "HTML"})
-            return
+                tg_call(
+                    "sendMessage",
+                    {
+                        "chat_id": chat_id,
+                        "text": text[1000:4000],
+                        "parse_mode": "HTML",
+                        "disable_web_page_preview": "true",
+                    },
+                )
 
-    tg_call("sendMessage", {
-        "chat_id": TG_CHAT,
-        "text": text[:4000],
-        "parse_mode": "HTML",
-        "disable_web_page_preview": "true",
-    })
+            return True
+
+    result = tg_call(
+        "sendMessage",
+        {
+            "chat_id": chat_id,
+            "text": text[:4000],
+            "parse_mode": "HTML",
+            "disable_web_page_preview": "true",
+        },
+    )
+
+    return bool(result and result.get("ok"))
 
 
 def tg_reply(chat_id, text, reply_markup=None):
@@ -324,9 +348,18 @@ def tg_edit_message(chat_id, message_id, text, reply_markup=None):
 # DISCORD
 # ============================================================
 
-def ds_send(title, text, url, avatar_url=None, color=0xE74C3C):
-    if not DS_HOOK:
-        return
+def ds_send(
+    webhook,
+    title,
+    text,
+    url,
+    avatar_url=None,
+    color=0xE74C3C,
+):
+    webhook = str(webhook or "").strip()
+
+    if not webhook:
+        return False
 
     embed = {
         "title": title[:250],
@@ -339,33 +372,41 @@ def ds_send(title, text, url, avatar_url=None, color=0xE74C3C):
     if avatar_url:
         embed["thumbnail"] = {"url": avatar_url}
 
-    payload = json.dumps({
-        "embeds": [embed],
-        "components": [
-            {
-                "type": 1,
-                "components": [
-                    {
-                        "type": 2,
-                        "style": 5,
-                        "label": "Открыть на форуме",
-                        "url": url,
-                    }
-                ],
-            }
-        ],
-    }).encode("utf-8")
+    payload = json.dumps(
+        {
+            "embeds": [embed],
+            "components": [
+                {
+                    "type": 1,
+                    "components": [
+                        {
+                            "type": 2,
+                            "style": 5,
+                            "label": "Открыть на форуме",
+                            "url": url,
+                        }
+                    ],
+                }
+            ],
+        }
+    ).encode("utf-8")
 
     request = urllib.request.Request(
-        DS_HOOK,
+        webhook,
         data=payload,
-        headers={"Content-Type": "application/json", "User-Agent": "ArizonaWatch/1.0"},
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": "ArizonaWatch/2.0",
+        },
     )
 
     try:
-        urllib.request.urlopen(request, timeout=30)
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.status in (200, 204)
+
     except Exception as error:
         print("[DS] Ошибка:", error)
+        return False
 
 
 # ============================================================
@@ -629,6 +670,68 @@ def escape(text):
         .replace("&", "&amp;")
         .replace("<", "&lt;")
         .replace(">", "&gt;")
+    )
+
+def section_enabled(user, section_id):
+    section = user.get("sections", {}).get(str(section_id), {})
+
+    if isinstance(section, dict):
+        return bool(section.get("on", False))
+
+    return bool(section)
+
+
+def section_name(user, section_id):
+    section = user.get("sections", {}).get(str(section_id), {})
+
+    if isinstance(section, dict):
+        return str(section.get("name") or section_id)
+
+    return str(section_id)
+
+
+def user_watch_key(chat_id, thread_id):
+    return str(chat_id) + ":" + str(thread_id)
+
+
+def active_users_for_section(users, section_id):
+    result = []
+
+    for user in users:
+        if not user.get("nicks"):
+            continue
+
+        if not section_enabled(user, section_id):
+            continue
+
+        result.append(user)
+
+    return result
+
+
+def send_user_discord(
+    user,
+    title,
+    text,
+    url,
+    avatar_url=None,
+    color=0xE74C3C,
+):
+    if not user.get("notify_discord", False):
+        return False
+
+    webhook = str(user.get("discord_webhook") or "").strip()
+
+    if not webhook:
+        return False
+
+    return ds_send(
+        webhook,
+        title,
+        text,
+        url,
+        avatar_url,
+        color,
     )
 
 
@@ -957,32 +1060,59 @@ def handle_commands(config, state):
 # ============================================================
 
 def main():
-    config = load_remote_config() or load_json("config.json", {})
+    remote = load_remote_config()
+
+    if not remote:
+        print("Не удалось получить список пользователей. Проверка отменена.")
+        return
+
+    users = remote.get("users", [])
+
+    if not users:
+        print("Нет активных пользователей с никами.")
+        return
 
     state = load_json(
         "state.json",
         {
             "seen_threads": {},
+            "initialized_sections": [],
             "watched": {},
-            "tg_offset": 0,
         },
     )
 
-    if not config.get("enabled", True):
-        print("Проверки выключены командой /pause.")
-        return
-
-    nicks = config.get("nicks", [])
-
-    if not nicks:
-        print("Список ников пуст.")
-        return
-
     seen = state.setdefault("seen_threads", {})
+    initialized_sections = set(
+        str(value)
+        for value in state.setdefault("initialized_sections", [])
+    )
     watched = state.setdefault("watched", {})
 
-    first_run = len(seen) == 0
     now = datetime.utcnow()
+
+    # Собираем объединённый список разделов.
+    # Сам форум открывается один раз, но результаты фильтруются отдельно.
+    section_users = {}
+
+    for user in users:
+        for section_id in user.get("sections", {}):
+            section_id = str(section_id)
+
+            if not section_enabled(user, section_id):
+                continue
+
+            section_users.setdefault(section_id, []).append(user)
+
+    if not section_users:
+        print("Ни у одного пользователя не включены разделы.")
+        return
+
+    print(
+        "Активных пользователей:",
+        len(users),
+        "| разделов:",
+        len(section_users),
+    )
 
     with sync_playwright() as playwright:
         browser, context = new_browser(playwright)
@@ -991,57 +1121,76 @@ def main():
         opened_first = True
         new_threads = {}
 
-        for sid, data in config.get("sections", {}).items():
-            if not data.get("on"):
-                continue
+        # ====================================================
+        # ПОИСК НОВЫХ ТЕМ
+        # ====================================================
 
-            url = BASE + "/forums/" + sid + "/"
+        for section_id, interested_users in section_users.items():
+            url = BASE + "/forums/" + section_id + "/"
 
             if not open_page(page, url, opened_first):
                 continue
 
             opened_first = False
-
             threads = list_threads(page)
+
+            # Если раздел включили впервые, существующие темы запоминаем
+            # молча, чтобы не отправлять старые жалобы.
+            first_section_scan = section_id not in initialized_sections
+
+            if first_section_scan:
+                for thread_id in threads:
+                    seen.setdefault(
+                        thread_id,
+                        now.strftime("%Y-%m-%d %H:%M"),
+                    )
+
+                initialized_sections.add(section_id)
+
+                print(
+                    section_id,
+                    "первый проход:",
+                    len(threads),
+                    "тем запомнено без уведомлений",
+                )
+                continue
+
             fresh = 0
 
-            for tid, info in threads.items():
-                if tid in seen:
+            for thread_id, info in threads.items():
+                if thread_id in seen:
                     continue
 
-                seen[tid] = now.strftime("%Y-%m-%d %H:%M")
+                seen[thread_id] = now.strftime("%Y-%m-%d %H:%M")
                 fresh += 1
 
-                if not first_run:
-                    info["section"] = data["name"]
-                    new_threads[tid] = info
+                info["section_id"] = section_id
+                info["section"] = section_name(
+                    interested_users[0],
+                    section_id,
+                )
+                info["users"] = interested_users
 
-            print(sid, data["name"], "всего:", len(threads), "новых:", fresh)
+                new_threads[thread_id] = info
 
-        if first_run:
             print(
-                "Первый проход: запомнил",
-                len(seen),
-                "тем, уведомления не слал.",
+                section_id,
+                section_name(interested_users[0], section_id),
+                "всего:",
+                len(threads),
+                "новых:",
+                fresh,
             )
 
-            tg_send(
-                "✅ <b>Монитор жалоб настроен</b>\n\n"
-                "Существующие темы запомнены: "
-                + str(len(seen))
-                + "\n\nСтарые жалобы отправлены не будут. "
-                "При появлении новой подходящей жалобы "
-                "я пришлю уведомление.\n\n"
-                "Открыть управление: /menu"
-            )
+        # ====================================================
+        # РАССЫЛКА НОВЫХ ЖАЛОБ
+        # ====================================================
 
-        limit = int(config.get("max_new_threads", 25))
-
-        for tid, info in list(new_threads.items())[:limit]:
+        for thread_id, info in new_threads.items():
             if not open_page(page, info["url"]):
                 continue
 
-            posts = parse_posts(page, limit=5)
+            posts = parse_posts(page, limit=40)
 
             if not posts:
                 continue
@@ -1049,117 +1198,273 @@ def main():
             first_post = posts[0]
             haystack = info["title"] + "\n" + first_post["body"]
 
-            matched = find_nicks(haystack, nicks)
+            avatar_bytes = None
 
-            if not matched:
+            for user in info.get("users", []):
+                matched = find_nicks(
+                    haystack,
+                    user.get("nicks", []),
+                )
+
+                if not matched:
+                    continue
+
+                chat_id = str(user.get("chat_id") or "").strip()
+
+                if not chat_id:
+                    continue
+
+                nick_list = ", ".join(
+                    item["nick"] + " (" + item["server"] + ")"
+                    for item in matched
+                )
+
+                text = (
+                    "🔴 <b>НОВАЯ ЖАЛОБА</b> | "
+                    + escape(info.get("section", ""))
+                    + "\n"
+                    + "Совпадение: <b>"
+                    + escape(nick_list)
+                    + "</b>\n\n"
+                    + "<b>"
+                    + escape(info["title"])
+                    + "</b>\n"
+                    + "Автор: <b>"
+                    + escape(first_post["author"])
+                    + "</b>"
+                    + (
+                        " | " + escape(first_post["title_line"])
+                        if first_post["title_line"]
+                        else ""
+                    )
+                    + "\n"
+                    + escape(first_post["when"])
+                    + "\n\n"
+                    + escape(first_post["body"][:2500])
+                    + "\n\n"
+                    + info["url"]
+                )
+
+                if (
+                    user.get("notify_telegram", True)
+                    and user.get("send_avatars", True)
+                    and avatar_bytes is None
+                ):
+                    avatar_bytes = fetch_bytes(
+                        context,
+                        first_post["avatar"],
+                    )
+
+                if user.get("notify_telegram", True):
+                    tg_send(
+                        chat_id,
+                        text,
+                        avatar_bytes
+                        if user.get("send_avatars", True)
+                        else None,
+                    )
+
+                send_user_discord(
+                    user,
+                    "🔴 " + info["title"],
+                    "**Раздел:** "
+                    + info.get("section", "")
+                    + "\n"
+                    + "**Совпадение:** "
+                    + nick_list
+                    + "\n"
+                    + "**Автор:** "
+                    + first_post["author"]
+                    + "\n"
+                    + "**Когда:** "
+                    + first_post["when"]
+                    + "\n\n"
+                    + first_post["body"][:3000],
+                    info["url"],
+                    first_post["avatar"]
+                    if user.get("send_avatars", True)
+                    else None,
+                )
+
+                if user.get("watch_replies", True):
+                    watch_key = user_watch_key(
+                        chat_id,
+                        thread_id,
+                    )
+
+                    watched[watch_key] = {
+                        "chat_id": chat_id,
+                        "thread_id": thread_id,
+                        "title": info["title"],
+                        "url": info["url"],
+                        "section": info.get("section", ""),
+                        "posts": [post["id"] for post in posts],
+                        "added": now.strftime("%Y-%m-%d"),
+                    }
+
+                print(
+                    "Уведомление:",
+                    info["title"],
+                    "→",
+                    chat_id,
+                    "| совпадение:",
+                    nick_list,
+                )
+
+        # ====================================================
+        # НОВЫЕ ОТВЕТЫ
+        # ====================================================
+
+        users_by_chat = {
+            str(user.get("chat_id")): user
+            for user in users
+            if user.get("chat_id")
+        }
+
+        for watch_key, data in list(watched.items()):
+            chat_id = str(data.get("chat_id") or "")
+            user = users_by_chat.get(chat_id)
+
+            # Пользователь исчез из /watch-config:
+            # ключ удалён, заблокирован, истёк или мониторинг выключен.
+            if not user:
+                del watched[watch_key]
                 continue
 
-            nick_list = ", ".join(m["nick"] + " (" + m["server"] + ")" for m in matched)
+            if not user.get("watch_replies", True):
+                del watched[watch_key]
+                continue
 
-            text = (
-                "🔴 <b>НОВАЯ ЖАЛОБА</b> | " + escape(info.get("section", "")) + "\n"
-                + "Совпадение: <b>" + escape(nick_list) + "</b>\n\n"
-                + "<b>" + escape(info["title"]) + "</b>\n"
-                + "Автор: <b>" + escape(first_post["author"]) + "</b>"
-                + (" | " + escape(first_post["title_line"]) if first_post["title_line"] else "")
-                + "\n" + escape(first_post["when"]) + "\n\n"
-                + escape(first_post["body"][:2500]) + "\n\n"
-                + info["url"]
-            )
+            try:
+                added = datetime.strptime(
+                    data.get("added", "2000-01-01"),
+                    "%Y-%m-%d",
+                )
 
-            avatar = None
-
-            if config.get("send_avatars", True):
-                avatar = fetch_bytes(context, first_post["avatar"])
-
-            tg_send(text, avatar)
-
-            ds_send(
-                "🔴 " + info["title"],
-                "**Раздел:** " + info.get("section", "") + "\n"
-                + "**Совпадение:** " + nick_list + "\n"
-                + "**Автор:** " + first_post["author"] + "\n"
-                + "**Когда:** " + first_post["when"] + "\n\n"
-                + first_post["body"][:3000],
-                info["url"],
-                first_post["avatar"],
-            )
-
-            if config.get("watch_replies", True):
-                watched[tid] = {
-                    "title": info["title"],
-                    "url": info["url"],
-                    "section": info.get("section", ""),
-                    "posts": [p["id"] for p in parse_posts(page, limit=40)],
-                    "added": now.strftime("%Y-%m-%d"),
-                }
-
-            print("Уведомление:", info["title"])
-
-        # Новые ответы в отслеживаемых темах
-        if config.get("watch_replies", True):
-            for tid, data in list(watched.items()):
-                try:
-                    added = datetime.strptime(data.get("added", "2000-01-01"), "%Y-%m-%d")
-
-                    if now - added > timedelta(days=14):
-                        del watched[tid]
-                        continue
-                except Exception:
-                    pass
-
-                if not open_page(page, data["url"] + "page-999"):
+                if now - added > timedelta(days=14):
+                    del watched[watch_key]
                     continue
 
-                posts = parse_posts(page, limit=40)
-                known = set(data.get("posts", []))
-                fresh_posts = [p for p in posts if p["id"] not in known]
+            except Exception:
+                del watched[watch_key]
+                continue
 
-                if not fresh_posts:
-                    continue
+            if not open_page(page, data["url"] + "page-999"):
+                continue
 
-                data["posts"] = list(known | {p["id"] for p in posts})[-300:]
+            posts = parse_posts(page, limit=40)
+            known = set(data.get("posts", []))
+            fresh_posts = [
+                post
+                for post in posts
+                if post["id"] not in known
+            ]
 
-                for post in fresh_posts[-5:]:
-                    text = (
-                        "💬 <b>НОВЫЙ ОТВЕТ</b> | " + escape(data.get("section", "")) + "\n"
-                        + "<b>" + escape(data["title"]) + "</b>\n\n"
-                        + "Автор: <b>" + escape(post["author"]) + "</b>"
-                        + (" | " + escape(post["title_line"]) if post["title_line"] else "")
-                        + "\n" + escape(post["when"]) + "\n\n"
-                        + escape(post["body"][:2000]) + "\n\n"
-                        + data["url"]
+            if not fresh_posts:
+                continue
+
+            data["posts"] = list(
+                known | {post["id"] for post in posts}
+            )[-300:]
+
+            for post in fresh_posts[-5:]:
+                text = (
+                    "💬 <b>НОВЫЙ ОТВЕТ</b> | "
+                    + escape(data.get("section", ""))
+                    + "\n"
+                    + "<b>"
+                    + escape(data["title"])
+                    + "</b>\n\n"
+                    + "Автор: <b>"
+                    + escape(post["author"])
+                    + "</b>"
+                    + (
+                        " | " + escape(post["title_line"])
+                        if post["title_line"]
+                        else ""
                     )
+                    + "\n"
+                    + escape(post["when"])
+                    + "\n\n"
+                    + escape(post["body"][:2000])
+                    + "\n\n"
+                    + data["url"]
+                )
 
-                    avatar = None
+                avatar_bytes = None
 
-                    if config.get("send_avatars", True):
-                        avatar = fetch_bytes(context, post["avatar"])
-
-                    tg_send(text, avatar)
-
-                    ds_send(
-                        "💬 Ответ: " + data["title"],
-                        "**Автор:** " + post["author"] + "\n"
-                        + "**Когда:** " + post["when"] + "\n\n"
-                        + post["body"][:3000],
-                        data["url"],
+                if (
+                    user.get("notify_telegram", True)
+                    and user.get("send_avatars", True)
+                ):
+                    avatar_bytes = fetch_bytes(
+                        context,
                         post["avatar"],
-                        0x3498DB,
                     )
 
-                    print("Ответ:", data["title"], post["author"])
+                if user.get("notify_telegram", True):
+                    tg_send(
+                        chat_id,
+                        text,
+                        avatar_bytes,
+                    )
+
+                send_user_discord(
+                    user,
+                    "💬 Ответ: " + data["title"],
+                    "**Автор:** "
+                    + post["author"]
+                    + "\n"
+                    + "**Когда:** "
+                    + post["when"]
+                    + "\n\n"
+                    + post["body"][:3000],
+                    data["url"],
+                    post["avatar"]
+                    if user.get("send_avatars", True)
+                    else None,
+                    0x3498DB,
+                )
+
+                print(
+                    "Ответ:",
+                    data["title"],
+                    "→",
+                    chat_id,
+                    "| автор:",
+                    post["author"],
+                )
 
         browser.close()
 
-    # Чистим память
+    # ========================================================
+    # ОЧИСТКА И СОХРАНЕНИЕ
+    # ========================================================
+
     if len(seen) > 4000:
-        items = sorted(seen.items(), key=lambda pair: pair[1])
-        state["seen_threads"] = dict(items[-4000:])
+        items = sorted(
+            seen.items(),
+            key=lambda pair: pair[1],
+        )
+
+        state["seen_threads"] = dict(
+            items[-4000:]
+        )
+
+    state["initialized_sections"] = sorted(
+        initialized_sections
+    )
+    state["watched"] = watched
 
     save_json("state.json", state)
-    print("Готово.")
 
+    print(
+        "Готово.",
+        "Пользователей:",
+        len(users),
+        "| отслеживаемых тем:",
+        len(watched),
+    )
 
 if __name__ == "__main__":
     main()
