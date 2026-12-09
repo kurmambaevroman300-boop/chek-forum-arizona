@@ -1,0 +1,35 @@
+name: forum-login
+
+on:
+  workflow_dispatch:
+    inputs:
+      code:
+        description: "Код входа"
+        required: true
+      chat_id:
+        description: "Telegram chat id"
+        required: true
+
+jobs:
+  login:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          pip install playwright requests
+          python -m playwright install --with-deps chromium
+
+      - name: Run login
+        env:
+          WORKER_BASE: ${{ secrets.WORKER_BASE }}
+          CONFIG_KEY: ${{ secrets.WORKER_CONFIG_KEY }}
+          LOGIN_CODE: ${{ github.event.inputs.code }}
+        run: xvfb-run -a python forum_login.py
