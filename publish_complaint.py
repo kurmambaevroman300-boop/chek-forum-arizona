@@ -4,7 +4,7 @@ import json
 import urllib.parse
 import urllib.request
 
-from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
+from playwright.sync_api import sync_playwright
 
 BASE = "https://forum.arizona-rp.com"
 WORKER_BASE = os.environ.get("WORKER_BASE", "").rstrip("/")
@@ -34,8 +34,20 @@ def get_job():
         headers={"User-Agent": "ArizonaPublish/1.0"},
     )
 
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return json.loads(response.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        print("Worker вернул ошибку", error.code, "по адресу:", job_url())
+
+        if error.code == 404:
+            print("Проверь WORKER_BASE в GitHub Secrets: он должен указывать на Worker бота.")
+            print("Либо задача устарела: публикацию нужно запускать сразу после нажатия кнопки.")
+
+        return None
+    except Exception as error:
+        print("Не удалось получить задачу:", error)
+        return None
 
 
 def send_result(payload):
@@ -90,7 +102,6 @@ def open_create_thread(page, section_id):
     page.goto(forum_url, wait_until="domcontentloaded", timeout=60000)
     pass_antibot(page)
 
-    # Пробуем найти кнопку создания темы.
     selectors = [
         'a[href*="/post-thread"]',
         'a:has-text("Создать тему")',
@@ -110,13 +121,11 @@ def open_create_thread(page, section_id):
         except Exception:
             pass
 
-    # Если кнопка не нашлась, пробуем прямой URL.
     print("Кнопка не найдена, пробую прямой URL:", direct_url)
 
     try:
         page.goto(direct_url, wait_until="domcontentloaded", timeout=60000)
         pass_antibot(page)
-
         return True
     except Exception as error:
         print("Не удалось открыть форму создания темы:", error)
@@ -147,9 +156,9 @@ def fill_title(page, title):
 
 def fill_editor(page, text):
     selectors = [
-        'textarea[name="message"]',
         'div.fr-element[contenteditable="true"]',
         '[contenteditable="true"]',
+        'textarea[name="message"]',
         '.fr-element',
     ]
 
@@ -166,19 +175,18 @@ def fill_editor(page, text):
                 continue
 
             try:
+                element.click(timeout=8000)
                 element.fill(text, timeout=10000)
             except Exception:
-                element.click(timeout=10000)
+                element.click(timeout=8000)
                 page.keyboard.press("Control+A")
                 page.keyboard.type(text, delay=1)
 
             print("Текст заполнен через:", selector)
             return True
-
         except Exception:
             pass
 
-    # Последний шанс через JS.
     try:
         page.evaluate(
             """
@@ -206,7 +214,6 @@ def fill_editor(page, text):
 
         print("Текст заполнен через JS")
         return True
-
     except Exception:
         return False
 
@@ -231,14 +238,7 @@ def submit_thread(page):
                 except Exception:
                     pass
 
-                after = page.url
-
-                if after != before or "/threads/" in after:
-                    return True
-
-                # Даже если URL не поменялся, иногда форум показывает модалку или AJAX.
                 return True
-
         except Exception as error:
             print("Кнопка отправки не подошла:", error)
 
@@ -284,6 +284,10 @@ def main():
 
     job = get_job()
 
+    if not job:
+        print("Задача не получена. Публикация отменена.")
+        return
+
     if job.get("error"):
         send_result({"ok": False, "error": job.get("error")})
         return
@@ -299,11 +303,10 @@ def main():
         return
 
     if not cookie:
-        send_result({"ok": False, "error": "Нет forum_cookie. Нужно войти в форум заново."})
+        send_result({"ok": False, "error": "Нет forum_cookie. Войди в форум заново."})
         return
 
-    print("Публикую:", title)
-    print("Раздел:", section_id)
+    print("Публикую:", title, "| раздел:", section_id)
 
     error = ""
     result_url = ""
@@ -343,7 +346,7 @@ def main():
                 raise RuntimeError("Не удалось открыть форму создания темы")
 
             if not check_logged_in(page):
-                raise RuntimeError("Сессия форума недействительна, нужно войти заново")
+                raise RuntimeError("Сессия форума недействительна, войди заново")
 
             if not fill_title(page, title):
                 raise RuntimeError("Не найдено поле заголовка")
@@ -357,8 +360,8 @@ def main():
             page.wait_for_timeout(3000)
             result_url = detect_thread_url(page)
 
-            if not result_url:
-                raise RuntimeError("Тема создана, но ссылка не найдена")
+            if not result_url or "/threads/" not in result_url:
+                raise RuntimeError("Тема, возможно, не создана: ссылка не найдена")
 
         except Exception as exception:
             error = str(exception)
